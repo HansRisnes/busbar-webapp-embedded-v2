@@ -112,6 +112,46 @@ test('new CSV variants load and retain the matching conductor prices', async t=>
   assert.match(await fireBarrierRow.textContent(), /3252\.05/);
   await page.locator('#fbQty').fill('0');
 
+  for (const [amp, codeSuffix] of [['630', '0'], ['800', '1'], ['1000', '2']]){
+    for (const [ledere, wireSuffix] of [['3F+PE', '-3W'], ['3F+N+PE', '']]){
+      for (const dist of ['Nei', 'Ja']){
+        await page.locator('#ampSelect').selectOption(amp);
+        await page.locator('#ledere').selectOption(ledere);
+        await page.locator('#dist').selectOption(dist);
+        for (const [meters, expectedLengths] of [
+          ['1', [`6428011${codeSuffix}P${wireSuffix}`]],
+          ['2', [`6428012${codeSuffix}P${wireSuffix}`]],
+          ['12', [`6428010${codeSuffix}P${wireSuffix}`]]
+        ]){
+          await page.locator('#meter').fill(meters);
+          await page.locator('#calcBtn').click();
+          const rows = await page.locator('#bomTbl tbody tr').evaluateAll(items=>items.map(row=>
+            Array.from(row.cells, cell=>cell.textContent.trim())));
+          const lengths = rows.filter(cells=>cells[1]?.startsWith('straight_'));
+          assert.deepEqual(lengths.map(cells=>cells[0]), expectedLengths,
+            `XCP-S ${amp}A ${ledere}, dist=${dist}, ${meters}m uses the selected busway`);
+          assert.ok(rows.every(cells=>cells[2] === 'XCP-S' && cells[3] === amp),
+            `XCP-S ${amp}A BOM must not contain XCM or a different amperage`);
+        }
+      }
+    }
+  }
+  await page.locator('#series').selectOption('XCM');
+  for (const [amp, suffix] of [['630', '5'], ['800', '6'], ['1000', '7']]){
+    await page.locator('#ampSelect').selectOption(amp);
+    await page.locator('#meter').fill('2');
+    for (const [dist, expectedCode] of [['Nei', `5340012${suffix}`], ['Ja', `5340015${suffix}`]]){
+      await page.locator('#dist').selectOption(dist);
+      await page.locator('#calcBtn').click();
+      const rows = await page.locator('#bomTbl tbody tr').evaluateAll(items=>items.map(row=>
+        Array.from(row.cells, cell=>cell.textContent.trim())));
+      assert.ok(rows.some(cells=>cells[0] === expectedCode), `XCM ${amp}A dist=${dist} keeps its own length`);
+      assert.ok(rows.every(cells=>cells[2] === 'XCM' && cells[3] === amp), `XCM ${amp}A stays separate from XCP-S`);
+    }
+  }
+  await page.locator('#meter').fill('1');
+  await page.locator('#dist').selectOption('Nei');
+
   await page.locator('#series').selectOption('RCP-IP68');
   const rcpAmps = await page.locator('#ampSelect option').allTextContents();
   for (const amp of ['630', '800', '1000']) assert.ok(rcpAmps.includes(amp), `${amp}A missing from RCP-IP68`);

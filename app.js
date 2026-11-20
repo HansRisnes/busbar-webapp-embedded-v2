@@ -14886,7 +14886,9 @@ function planWithFallback(m, avail){
 
 // Finn ut om type finnes for valgt konfig
 function findLengthVariant(catRows, series, amp, ledere, typeSpec){
-  const rows = catRows.filter(r=>r.series===series);
+  // Try alternative length types only within the selected XCP-S configuration.
+  const rows = catRows.filter(r=>r.series===series && (series !== 'XCP-S'
+    || (Number(deriveAmp(r)) === Number(amp) && matchesLedere(r, ledere))));
   for (const type of toTypeArray(typeSpec)){
     const row = byTypeAmpSeriesL(rows,type,amp,series,ledere);
     if (row) return row;
