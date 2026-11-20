@@ -14653,6 +14653,10 @@ function adaptRawToCatalog(rawRows){
 }
 
 // match
+function requiresExactXcpElement(series, amp){
+  return series === 'XCP-S' && [630, 800, 1000].includes(Number(amp));
+}
+
 function matchesLedere(row, ledere){
   if (!ledere) return true;
   if (row.ledere) return row.ledere === ledere;
@@ -14671,6 +14675,9 @@ function hasConductorVariants(rows){
 function byTypeAmpSeries(rows, type, amp, series){ return rows.find(r=>r.type===type && r.series===series && Number(deriveAmp(r))===Number(amp)); }
 function byTypeAmpSeriesL(rows, type, amp, series, ledere){
   const exactAmp = rows.filter(r=>r.type===type && r.series===series && Number(deriveAmp(r))===Number(amp));
+  if (requiresExactXcpElement(series, amp)){
+    return exactAmp.find(r=>matchesLedere(r, ledere) && Number.isFinite(getUnitPriceFromRow(r))) || null;
+  }
   if (series === XAP_SERIES){
     return exactAmp.find(r=>matchesLedere(r, ledere) && Number(r.unit_price_usd) > 0) || null;
   }
@@ -14686,10 +14693,11 @@ function byTypeAmpSeriesL(rows, type, amp, series, ledere){
   if (hasConductorVariants(sameTypeSeries)) return null;
   return sameTypeSeries[0] || null;
 }
-function byBoxAll(catalog, kind, amp, prefSeries){
+function byBoxAll(catalog, kind, amp, prefSeries, exactSeries = false){
   const list = catalog.filter(r=>r.type===kind && (amp ? Number(deriveAmp(r))===Number(amp) : true));
   if (!list.length) return null;
   const inSeries = list.find(r=>r.series===prefSeries);
+  if (exactSeries) return inSeries || null;
   return inSeries || list[0];
 }
 function findByTypeSeriesAmp(rows, type, series, amp){
@@ -14752,7 +14760,7 @@ function buildRawUnitPriceSnapshot(cat, input){
   let tapOffUnit = NaN;
   if (firstBoxItem?.boxSel){
     const [kind, ampStr] = String(firstBoxItem.boxSel || '').split('|');
-    const row = byBoxAll(cat.catalog, kind, ampStr ? Number(ampStr) : undefined, input.series);
+    const row = byBoxAll(cat.catalog, kind, ampStr ? Number(ampStr) : undefined, input.series, requiresExactXcpElement(input.series, input.ampere));
     tapOffUnit = getUnitPriceFromRow(row);
   }
   return {
@@ -14835,13 +14843,13 @@ function lengthTypes(series, dist){
 }
 
 // Greedy plan (3,2,1) + fallback-regler
-function planWithFallback(m, avail){
+function planWithFallback(m, avail, allowFallback = true){
   const meters = Number(m);
   if (meters > 0 && meters <= 10){
     const total = Math.ceil(meters);
-    const n2 = avail.L2 ? Math.floor(total / 2) : 0;
+    const n2 = !allowFallback || avail.L2 ? Math.floor(total / 2) : 0;
     const n1 = total - 2 * n2;
-    if (n1 && !avail.L1){
+    if (allowFallback && n1 && !avail.L1){
       throw new Error('Kan ikke finne lengdekombinasjon med elementer på maks 2 meter.');
     }
     return { n3: 0, n2, n1 };
@@ -14851,6 +14859,7 @@ function planWithFallback(m, avail){
   let n3=0,n2=0,n1=0;
   while(rem>3){ n3++; rem-=3; }
   if (rem>2) n3++; else if (rem>1) n2++; else if (rem>0) n1++;
+  if (!allowFallback) return { n3, n2, n1 };
 
   // 1) Mangler 1m: bytt (1×3m + 1×1m) → (2×2m)
   if (!avail.L1 && avail.L2){
@@ -14889,7 +14898,8 @@ function findLengthVariant(catRows, series, amp, ledere, typeSpec){
   // Try alternative length types only within the selected XCP-S configuration.
   const rows = catRows.filter(r=>r.series===series && (series !== 'XCP-S'
     || (Number(deriveAmp(r)) === Number(amp) && matchesLedere(r, ledere))));
-  for (const type of toTypeArray(typeSpec)){
+  const types = toTypeArray(typeSpec);
+  for (const type of (requiresExactXcpElement(series, amp) ? types.slice(0, 1) : types)){
     const row = byTypeAmpSeriesL(rows,type,amp,series,ledere);
     if (row) return row;
   }
@@ -14907,6 +14917,7 @@ function needAnyAmp(rows, type, amp, series){
       || rows.find(r => r.type===type && r.series===series); // ingen amp i CSV
 }
 function needAnyAmpL(rows, type, amp, series, ledere){
+  if (requiresExactXcpElement(series, amp)) return byTypeAmpSeriesL(rows, type, amp, series, ledere);
   if (series === EPOXY_IP68_SERIES) return byTypeAmpSeriesL(rows, type, amp, series, ledere);
   if (series === XAP_SERIES) return byTypeAmpSeriesL(rows, type, amp, series, ledere);
   const sameTypeSeries = rows.filter(r=>r.type===type && r.series===series);
@@ -14984,32 +14995,34 @@ function price(cat, input){
     bom.push(makeLine(r, input.series, input.ampere, input.ledere, q));
     if (input.series === XAP_SERIES) xapJointQty += q;
   };
-  const need = (type)=> byTypeAmpSeries(cat.rows, type, input.ampere, input.series);
+  const missingElement = (type, label)=> input.series === XAP_SERIES
+    ? missingXapPrice(label, input.ampere)
+    : `Mangler pris for ${label} (${type}, ${input.series}, ${input.ampere} A, ${input.ledere}).`;
 
   // Startelement
 if (input.startEl === 'board_feed'){
   const bf = needAnyAmpL(cat.rows, 'board_feed', input.ampere, input.series, input.ledere);
-  if (!bf) throw new Error(input.series === XAP_SERIES ? missingXapPrice('tavleelement', input.ampere) : `Mangler board_feed for ${input.series}.`);
+  if (!bf) throw new Error(missingElement('board_feed', 'tavleelement'));
   push(bf,1);
 } else if (input.startEl === 'end_feed_unit'){
   const ef = needAnyAmpL(cat.rows, 'end_feed_unit', input.ampere, input.series, input.ledere);
-  if (!ef) throw new Error(input.series === XAP_SERIES ? missingXapPrice('endetilførselsboks', input.ampere) : `Mangler end_feed_unit for ${input.series}.`);
+  if (!ef) throw new Error(missingElement('end_feed_unit', 'endetilførselsboks'));
   push(ef,1);
 }
 
 // Sluttelement
 if (input.sluttEl === 'board_feed'){
   const bf = needAnyAmpL(cat.rows, 'board_feed', input.ampere, input.series, input.ledere);
-  if (!bf) throw new Error(input.series === XAP_SERIES ? missingXapPrice('tavleelement', input.ampere) : `Mangler board_feed for ${input.series}.`);
+  if (!bf) throw new Error(missingElement('board_feed', 'tavleelement'));
   push(bf,1);
 } else if (input.sluttEl === 'crt_board_feed'){
   if (!seriesSupportsCrtFeed(input.series)) throw new Error('Trafoelement er ikke tilgjengelig for valgt system.');
   const crt = needAnyAmpL(cat.rows, 'crt_board_feed', input.ampere, input.series, input.ledere);
-  if (!crt) throw new Error(input.series === XAP_SERIES ? missingXapPrice('trafoelement', input.ampere) : `Mangler crt_board_feed for ${input.series}.`);
+  if (!crt) throw new Error(missingElement('crt_board_feed', 'trafoelement'));
   push(crt,1);
 } else if (input.sluttEl === 'end_cover'){
   const ec = needAnyAmpL(cat.rows, 'end_cover', input.ampere, input.series, input.ledere);
-  if (!ec) throw new Error(input.series === XAP_SERIES ? missingXapPrice('endelokk', input.ampere) : `Mangler end_cover for ${input.series}.`);
+  if (!ec) throw new Error(missingElement('end_cover', 'endelokk'));
   push(ec,1);
 }
 
@@ -15020,22 +15033,22 @@ const avail = {
   L2: hasType(cat.rows, input.series, input.ampere, input.ledere, tmap.L2),
   L1: hasType(cat.rows, input.series, input.ampere, input.ledere, tmap.L1)
 };
-const pf = planWithFallback(input.meter, avail);
+const pf = planWithFallback(input.meter, avail, !requiresExactXcpElement(input.series, input.ampere));
 
 // legg til linjer etter plan
 if (pf.n3){
   const r = findLengthVariant(cat.rows, input.series, input.ampere, input.ledere, tmap.L3);
-  if(!r) throw new Error(input.series === XAP_SERIES ? missingXapPrice('lengdeelement', input.ampere) : `Mangler ${primaryTypeLabel(tmap.L3)}.`);
+  if(!r) throw new Error(missingElement(primaryTypeLabel(tmap.L3), '3 m lengdeelement'));
   push(r, pf.n3);
 }
 if (pf.n2){
   const r = findLengthVariant(cat.rows, input.series, input.ampere, input.ledere, tmap.L2);
-  if(!r) throw new Error(input.series === XAP_SERIES ? missingXapPrice('lengdeelement', input.ampere) : `Mangler ${primaryTypeLabel(tmap.L2)}.`);
+  if(!r) throw new Error(missingElement(primaryTypeLabel(tmap.L2), '2 m lengdeelement'));
   push(r, pf.n2);
 }
 if (pf.n1){
   const r = findLengthVariant(cat.rows, input.series, input.ampere, input.ledere, tmap.L1);
-  if(!r) throw new Error(input.series === XAP_SERIES ? missingXapPrice('lengdeelement', input.ampere) : `Mangler ${primaryTypeLabel(tmap.L1)}.`);
+  if(!r) throw new Error(missingElement(primaryTypeLabel(tmap.L1), '1 m lengdeelement'));
   push(r, pf.n1);
 }
 
@@ -15049,8 +15062,8 @@ if (input.series === XAP_SERIES && input.dist){
 }
 
   // Vinkler
-  if (input.v90_h){ const r=byTypeAmpSeriesL(cat.rows,'elbow_horizontal_90',input.ampere,input.series,input.ledere); if(!r) throw new Error(input.series === XAP_SERIES ? missingXapPrice('horisontal vinkel', input.ampere) : 'Mangler elbow_horizontal_90.'); push(r,input.v90_h); }
-  if (input.v90_v){ const r=byTypeAmpSeriesL(cat.rows,'elbow_vertical_90'  ,input.ampere,input.series,input.ledere); if(!r) throw new Error(input.series === XAP_SERIES ? missingXapPrice('vertikal vinkel', input.ampere) : 'Mangler elbow_vertical_90.'); push(r,input.v90_v); }
+  if (input.v90_h){ const r=byTypeAmpSeriesL(cat.rows,'elbow_horizontal_90',input.ampere,input.series,input.ledere); if(!r) throw new Error(missingElement('elbow_horizontal_90', 'horisontal vinkel')); push(r,input.v90_h); }
+  if (input.v90_v){ const r=byTypeAmpSeriesL(cat.rows,'elbow_vertical_90'  ,input.ampere,input.series,input.ledere); if(!r) throw new Error(missingElement('elbow_vertical_90', 'vertikal vinkel')); push(r,input.v90_v); }
   addEpoxyIp68AutoBomLines(cat, input, bom, pf);
 
   // Avtappingsbokser
@@ -15062,7 +15075,7 @@ if (input.series === XAP_SERIES && input.dist){
     boxItems.forEach(item=>{
       const [kind, ampStr] = String(item.boxSel || '').split('|');
       if (kind==='bolt_on_box' && input.series==='XCM') throw new Error('Bolt-on box kan ikke brukes på XCM.');
-      const row = byBoxAll(cat.catalog, kind, ampStr ? Number(ampStr) : undefined, input.series);
+      const row = byBoxAll(cat.catalog, kind, ampStr ? Number(ampStr) : undefined, input.series, requiresExactXcpElement(input.series, input.ampere));
       if (!row) throw new Error(`Mangler ${kind} ${ampStr||''}A.`);
       const line = makeLine(row, input.series, deriveAmp(row)||'', input.ledere, item.boxQty);
       const baseEnhet = Number(line.enhet || 0);
@@ -15109,14 +15122,14 @@ if (input.series === XAP_SERIES && input.dist){
   // Brann
   if (input.fbQty>0){
     const fb = getFireBarrier(cat.rows, input.ampere, input.series);
-    if (!fb) throw new Error(input.series === XAP_SERIES ? missingXapPrice('brannelement', input.ampere) : 'Mangler fire barrier kit.');
+    if (!fb) throw new Error(missingElement('fire_barrier_kit', 'brannelement'));
     bom.push(makeCustomLine(fb.code, 'fire_barrier_kit', input.series, input.ampere, input.ledere, fb.unit, input.fbQty));
   }
 
   // Ekspansjon
   if (input.meter > 30 && input.expansionYes){
     const exp = byTypeAmpSeriesL(cat.rows,'expansion_unit',input.ampere,input.series,input.ledere);
-    if (!exp) throw new Error(input.series === XAP_SERIES ? missingXapPrice('ekspansjonselement', input.ampere) : `Mangler expansion_unit for ${input.series} ${input.ampere}.`);
+    if (!exp) throw new Error(missingElement('expansion_unit', 'ekspansjonselement'));
     push(exp,1);
   }
 
@@ -16263,7 +16276,7 @@ if (calcBtn){
     }
     if (shouldAutoSaveLine) saveCurrentLineToProject({ stayInCalculator: true });
   }catch(err){
-    if ($('series')?.value === XAP_SERIES){
+    if ($('series')?.value === XAP_SERIES || requiresExactXcpElement($('series')?.value, $('ampSelect')?.value)){
       lastCalc = null;
       lastCalcInput = null;
       isDirty = true;

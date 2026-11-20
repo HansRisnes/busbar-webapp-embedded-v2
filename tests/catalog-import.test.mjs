@@ -112,6 +112,9 @@ test('new CSV variants load and retain the matching conductor prices', async t=>
   assert.match(await fireBarrierRow.textContent(), /3252\.05/);
   await page.locator('#fbQty').fill('0');
 
+  await page.locator('#v90h').fill('1');
+  await page.locator('#v90v').fill('1');
+  await page.locator('#fbQty').fill('1');
   for (const [amp, codeSuffix] of [['630', '0'], ['800', '1'], ['1000', '2']]){
     for (const [ledere, wireSuffix] of [['3F+PE', '-3W'], ['3F+N+PE', '']]){
       for (const dist of ['Nei', 'Ja']){
@@ -125,6 +128,12 @@ test('new CSV variants load and retain the matching conductor prices', async t=>
         ]){
           await page.locator('#meter').fill(meters);
           await page.locator('#calcBtn').click();
+          if (dist === 'Ja'){
+            assert.match(await page.locator('#status').textContent(), new RegExp(`Mangler pris.*straight_.*_dist.*XCP-S, ${amp} A, ${ledere.replaceAll('+', '\\+')}`));
+            assert.equal(await page.locator('#results').isVisible(), false);
+            assert.equal(await page.locator('#saveLineBtn').isDisabled(), true);
+            continue;
+          }
           const rows = await page.locator('#bomTbl tbody tr').evaluateAll(items=>items.map(row=>
             Array.from(row.cells, cell=>cell.textContent.trim())));
           const lengths = rows.filter(cells=>cells[1]?.startsWith('straight_'));
@@ -132,10 +141,38 @@ test('new CSV variants load and retain the matching conductor prices', async t=>
             `XCP-S ${amp}A ${ledere}, dist=${dist}, ${meters}m uses the selected busway`);
           assert.ok(rows.every(cells=>cells[2] === 'XCP-S' && cells[3] === amp),
             `XCP-S ${amp}A BOM must not contain XCM or a different amperage`);
+          for (const code of [`6428100${codeSuffix}P${wireSuffix}`, `6428031${codeSuffix}P${wireSuffix}`, `6428042${codeSuffix}P${wireSuffix}`]){
+            assert.ok(rows.some(cells=>cells[0] === code), `${code} uses the exact selected configuration`);
+          }
         }
       }
+      await page.locator('#dist').selectOption('Nei');
+      await page.locator('#meter').fill('1');
+      await page.locator('#sluttEl').selectOption('crt_board_feed');
+      await page.locator('#calcBtn').click();
+      assert.ok((await page.locator('#bomTbl').textContent()).includes(`6428T01${codeSuffix}P${wireSuffix}`));
+      await page.locator('#sluttEl').selectOption('board_feed');
+      for (const [field, value, missingType] of [
+        ['startEl', 'end_feed_unit', 'end_feed_unit'],
+        ['sluttEl', 'end_cover', 'end_cover']
+      ]){
+        await page.locator(`#${field}`).selectOption(value);
+        await page.locator('#calcBtn').click();
+        assert.match(await page.locator('#status').textContent(), new RegExp(`Mangler pris.*${missingType}.*XCP-S, ${amp} A`));
+        assert.equal(await page.locator('#results').isVisible(), false);
+        assert.equal(await page.locator('#bomTbl tbody tr').count(), 0);
+        await page.locator(`#${field}`).selectOption('board_feed');
+      }
+      await page.locator('#meter').fill('31');
+      await page.locator('#calcBtn').click();
+      await page.locator('#expYes').click();
+      assert.match(await page.locator('#status').textContent(), new RegExp(`Mangler pris.*expansion_unit.*XCP-S, ${amp} A`));
+      assert.equal(await page.locator('#saveLineBtn').isDisabled(), true);
     }
   }
+  await page.locator('#v90h').fill('0');
+  await page.locator('#v90v').fill('0');
+  await page.locator('#fbQty').fill('0');
   await page.locator('#series').selectOption('XCM');
   for (const [amp, suffix] of [['630', '5'], ['800', '6'], ['1000', '7']]){
     await page.locator('#ampSelect').selectOption(amp);
