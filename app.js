@@ -14676,7 +14676,15 @@ function byTypeAmpSeries(rows, type, amp, series){ return rows.find(r=>r.type===
 function byTypeAmpSeriesL(rows, type, amp, series, ledere){
   const exactAmp = rows.filter(r=>r.type===type && r.series===series && Number(deriveAmp(r))===Number(amp));
   if (requiresExactXcpElement(series, amp)){
-    return exactAmp.find(r=>matchesLedere(r, ledere) && Number.isFinite(getUnitPriceFromRow(r))) || null;
+    const exact = exactAmp.find(r=>matchesLedere(r, ledere) && Number.isFinite(getUnitPriceFromRow(r)));
+    if (exact) return exact;
+    // Approved pricing reference only for missing 630-1000 A end feed units.
+    if (type === 'end_feed_unit'){
+      const references = rows.filter(r=>r.type===type && r.series===series
+        && Number(deriveAmp(r)) === 1250 && Number.isFinite(getUnitPriceFromRow(r)));
+      return references.find(r=>matchesLedere(r, ledere)) || references[0] || null;
+    }
+    return null;
   }
   if (series === XAP_SERIES){
     return exactAmp.find(r=>matchesLedere(r, ledere) && Number(r.unit_price_usd) > 0) || null;

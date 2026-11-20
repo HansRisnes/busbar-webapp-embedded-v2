@@ -152,8 +152,16 @@ test('new CSV variants load and retain the matching conductor prices', async t=>
       await page.locator('#calcBtn').click();
       assert.ok((await page.locator('#bomTbl').textContent()).includes(`6428T01${codeSuffix}P${wireSuffix}`));
       await page.locator('#sluttEl').selectOption('board_feed');
+      await page.locator('#startEl').selectOption('end_feed_unit');
+      await page.locator('#calcBtn').click();
+      const endFeedCells = await page.locator('#bomTbl tbody tr', { hasText: '64281104P' }).locator('td').allTextContents();
+      assert.equal(endFeedCells[0], '64281104P');
+      assert.equal(endFeedCells[2], 'XCP-S');
+      assert.equal(endFeedCells[3], '1250');
+      assert.equal(Number(endFeedCells[6]), 7791.47, `${amp}A ${ledere} uses the 1250A end feed price`);
+      assert.equal(await page.locator('#bomTbl tbody tr', { hasText: '5000' }).count(), 0);
+      await page.locator('#startEl').selectOption('board_feed');
       for (const [field, value, missingType] of [
-        ['startEl', 'end_feed_unit', 'end_feed_unit'],
         ['sluttEl', 'end_cover', 'end_cover']
       ]){
         await page.locator(`#${field}`).selectOption(value);
