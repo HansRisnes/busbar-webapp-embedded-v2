@@ -124,6 +124,45 @@
       <p id="adminAuthError" class="login-error" role="alert"></p>
     </section>
 
+    <section id="adminPriceCatalogCard" class="card dashboard-card" hidden>
+      <div class="dashboard-header">
+        <div class="dashboard-intro">
+          <div class="admin-price-catalog-heading">
+            <h2>Prislister</h2>
+            <span id="adminPriceCatalogReady" class="admin-price-catalog-ready" hidden><span aria-hidden="true">&#10003;</span> Klar til aktivering</span>
+          </div>
+          <p id="adminPriceCatalogCurrent" class="muted-text"></p>
+        </div>
+      </div>
+      <form id="adminPriceCatalogForm" class="project-form" autocomplete="off">
+        <label for="adminPriceCatalogFile">Leverandørprisliste (.xlsx)
+          <input id="adminPriceCatalogFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+        </label>
+        <div class="actions">
+          <button id="adminPriceCatalogPreview" type="submit" class="btn alt">Forhåndsvis priser</button>
+          <button id="adminPriceCatalogImport" type="button" class="btn" disabled>Aktiver priser</button>
+        </div>
+      </form>
+      <p id="adminPriceCatalogStatus" class="muted-text" role="status" aria-live="polite"></p>
+      <div id="adminPriceCatalogReport" hidden>
+        <p id="adminPriceCatalogSummary" class="muted-text"></p>
+        <p id="adminPriceCatalogMissing" class="project-error"></p>
+        <div class="admin-table-wrap admin-price-catalog-table">
+          <table class="admin-table">
+            <thead><tr>
+              <th><button type="button" class="admin-col-sort-btn" data-table="priceCatalog" data-key="code" data-type="text">Varenummer <span class="sort-indicator" aria-hidden="true">&#8597;</span></button></th>
+              <th><button type="button" class="admin-col-sort-btn" data-table="priceCatalog" data-key="description" data-type="text">Beskrivelse <span class="sort-indicator" aria-hidden="true">&#8597;</span></button></th>
+              <th><button type="button" class="admin-col-sort-btn" data-table="priceCatalog" data-key="system" data-type="text">Katalog <span class="sort-indicator" aria-hidden="true">&#8597;</span></button></th>
+              <th><button type="button" class="admin-col-sort-btn" data-table="priceCatalog" data-key="previousPrice" data-type="number">Gjeldende kostpris <span class="sort-indicator" aria-hidden="true">&#8597;</span></button></th>
+              <th><button type="button" class="admin-col-sort-btn" data-table="priceCatalog" data-key="nextPrice" data-type="number">Ny kostpris <span class="sort-indicator" aria-hidden="true">&#8597;</span></button></th>
+              <th><button type="button" class="admin-col-sort-btn" data-table="priceCatalog" data-key="changePercent" data-type="number">Endring <span class="sort-indicator" aria-hidden="true">&#8597;</span></button></th>
+            </tr></thead>
+            <tbody id="adminPriceCatalogChanges"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <section id="adminDataCard" class="card dashboard-card" hidden>
       <div class="dashboard-header">
         <div class="dashboard-intro">

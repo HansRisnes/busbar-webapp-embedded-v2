@@ -282,6 +282,11 @@ const projectMarginModalState = {
 const projectStatusModalState = {
   projectId: null
 };
+const projectOutcomeNoteState = {
+  projectId: null,
+  pendingStatus: null
+};
+const PROJECT_OUTCOME_NOTE_CATEGORIES = ['Avvik', 'Feil', 'Pris', 'Bra', 'Generelt'];
 const projectFlowBetaState = {
   selectedProjectId: '',
   activeView: 'list',
@@ -4295,6 +4300,10 @@ function normalizeProject(raw){
     projectStatus,
     projectStatusChangedAt,
     projectWonAt,
+    projectOutcomeNote: String(raw.projectOutcomeNote || '').trim(),
+    projectOutcomeNoteCategory: PROJECT_OUTCOME_NOTE_CATEGORIES.includes(raw.projectOutcomeNoteCategory)
+      ? raw.projectOutcomeNoteCategory : 'Generelt',
+    projectOutcomeNoteUpdatedAt: raw.projectOutcomeNoteUpdatedAt || '',
     projectWonDateOverrideApplied: raw.projectWonDateOverrideApplied === true,
     projectCreatedDateOverrideApplied: raw.projectCreatedDateOverrideApplied === true,
     sourceEmailConversationId: String(raw.sourceEmailConversationId || raw.emailConversationId || '').trim(),
@@ -6057,7 +6066,7 @@ function closeProjectMarginModal(){
 
 function openProjectStatusModal(projectId){
   const project = getProjectById(projectId);
-  if (!project) return;
+  if (!project || !canEditProjectRecord(project)) return;
   const modal = $('projectStatusModal');
   if (!modal) return;
   projectStatusModalState.projectId = project.id;
@@ -6091,7 +6100,7 @@ function closeProjectStatusModal(){
 
 function setProjectStatus(projectId, status){
   const project = getProjectById(projectId);
-  if (!project) return;
+  if (!project || !canEditProjectRecord(project)) return;
   const nextStatus = normalizeProjectStatus(status);
   const currentStatus = normalizeProjectStatus(project.projectStatus);
   if (nextStatus === 'finished' && currentStatus !== 'finished' && !hasCompletedInvoiceTask(project)) return;
@@ -6119,6 +6128,62 @@ function setProjectStatus(projectId, status){
   }
   closeProjectStatusModal();
   renderProjectDashboard();
+}
+
+function openProjectOutcomeNote(projectId, pendingStatus = null){
+  const project = getProjectById(projectId);
+  const form = $('projectOutcomeNoteForm');
+  if (!project || !form || !authState.loggedIn) return;
+  const canEdit = canEditProjectRecord(project);
+  if (pendingStatus && !canEdit) return;
+  if (!pendingStatus && !projectIsArchived(project)) return;
+  if (pendingStatus === 'finished' && project.projectStatus !== 'finished' && !hasCompletedInvoiceTask(project)) return;
+  const statusWillChange = pendingStatus && pendingStatus !== normalizeProjectStatus(project.projectStatus);
+  projectOutcomeNoteState.projectId = project.id;
+  projectOutcomeNoteState.pendingStatus = statusWillChange ? pendingStatus : null;
+  const status = getProjectStatusConfig(pendingStatus || project.projectStatus);
+  $('projectOutcomeNoteProjectName').textContent = getProjectDisplayTitle(project);
+  const category = $('projectOutcomeNoteCategory');
+  category.value = project.projectOutcomeNoteCategory || 'Generelt';
+  category.disabled = !canEdit;
+  const input = $('projectOutcomeNoteInput');
+  input.value = project.projectOutcomeNote || '';
+  input.readOnly = !canEdit;
+  const submit = $('projectOutcomeNoteSubmit');
+  submit.hidden = !canEdit;
+  submit.textContent = statusWillChange ? `Lagre og sett ${status.label}` : 'Lagre notat';
+  closeProjectStatusModal();
+  form.hidden = false;
+  openFormModal('projectOutcomeNoteForm', `Prosjektnotat: ${status.label}`);
+  input.focus();
+}
+
+function closeProjectOutcomeNote(){
+  closeFormModal('projectOutcomeNoteForm');
+  projectOutcomeNoteState.projectId = null;
+  projectOutcomeNoteState.pendingStatus = null;
+}
+
+function saveProjectOutcomeNote(evt){
+  evt?.preventDefault();
+  if ($('projectOutcomeNoteForm')?.hidden) return;
+  const project = getProjectById(projectOutcomeNoteState.projectId);
+  if (!project || !canEditProjectRecord(project)) return;
+  const pendingStatus = projectOutcomeNoteState.pendingStatus;
+  if (pendingStatus === 'finished' && project.projectStatus !== 'finished' && !hasCompletedInvoiceTask(project)) return;
+  const now = new Date().toISOString();
+  project.projectOutcomeNote = $('projectOutcomeNoteInput').value.trim();
+  const category = $('projectOutcomeNoteCategory').value;
+  project.projectOutcomeNoteCategory = PROJECT_OUTCOME_NOTE_CATEGORIES.includes(category) ? category : 'Generelt';
+  project.projectOutcomeNoteUpdatedAt = now;
+  if (pendingStatus){
+    setProjectStatus(project.id, pendingStatus);
+  } else {
+    project.updatedAt = now;
+    saveProjectsToStorage();
+    renderProjectDashboard();
+  }
+  closeProjectOutcomeNote();
 }
 
 function hasCompletedInvoiceTask(project){
@@ -12605,7 +12670,12 @@ if (projectStatusModal){
       evt.stopPropagation();
       const projectId = projectStatusModalState.projectId || projectStatusModal.dataset.projectId;
       if (!projectId) return;
-      setProjectStatus(projectId, optionBtn.getAttribute('data-project-status-option'));
+      const status = optionBtn.getAttribute('data-project-status-option');
+      if (status === 'lost' || status === 'finished'){
+        openProjectOutcomeNote(projectId, status);
+      } else {
+        setProjectStatus(projectId, status);
+      }
     });
   });
 }
@@ -12614,6 +12684,9 @@ const projectStatusCancel = $('projectStatusCancel');
 if (projectStatusCancel){
   projectStatusCancel.addEventListener('click', closeProjectStatusModal);
 }
+
+$('projectOutcomeNoteForm')?.addEventListener('submit', saveProjectOutcomeNote);
+$('projectOutcomeNoteCancel')?.addEventListener('click', closeProjectOutcomeNote);
 
 const newProjectBtn = $('newProjectBtn');
 if (newProjectBtn){
@@ -12675,6 +12748,10 @@ if (projectListEl){
     }
     if (target.dataset.projectStatusEdit){
       openProjectStatusModal(target.dataset.projectStatusEdit);
+      return;
+    }
+    if (target.dataset.projectOutcomeNote){
+      openProjectOutcomeNote(target.dataset.projectOutcomeNote);
       return;
     }
     if (target.dataset.projectFlowOpen){
@@ -13811,6 +13888,7 @@ document.addEventListener('keydown', evt=>{
         ? String(topFormModal.id).slice(0, -5)
         : '';
       if (formId === 'projectForm') cancelProjectModal();
+      else if (formId === 'projectOutcomeNoteForm') closeProjectOutcomeNote();
       else if (formId === 'dashboardTodoForm') closeDashboardTodoForm();
       else if (formId === 'calendarEventForm') closeCalendarEventForm();
       else if (formId === 'emailComposeForm') closeEmailComposeForm();
@@ -15481,7 +15559,17 @@ window.addEventListener('DOMContentLoaded', async ()=>{
     enhanceNumberSteppers();
     refreshUIBySeries();
 
-    const importedRows = await Promise.all(RAW_CSV_PATHS.map(async p=>{
+    const activePriceCatalog = fetch(buildApiUrl('/api/price-catalog'), { cache: 'no-store', headers: authHeaders() }).then(async res=>{
+        if (res.status === 404) return null;
+        if (!res.ok) throw new Error('Kunne ikke hente gjeldende priskatalog.');
+        const data = await res.json();
+        if (!data.active) return null;
+        if (!RAW_CSV_PATHS.slice(0, 3).every(path=>typeof data.files?.[path.split('/').at(-1)] === 'string')){
+          throw new Error('Serverens priskatalog er ufullstendig.');
+        }
+        return data;
+      });
+    const baselineRows = Promise.all(RAW_CSV_PATHS.map(async p=>{
       try{
         const res = await fetch(p,{cache:'no-cache'});
         if (!res.ok) return [];
@@ -15491,6 +15579,12 @@ window.addEventListener('DOMContentLoaded', async ()=>{
         return [];
       }
     }));
+    const [activeCatalog, importedRows] = await Promise.all([activePriceCatalog, baselineRows]);
+    if (activeCatalog){
+      RAW_CSV_PATHS.slice(0, 3).forEach((path, index)=>{
+        importedRows[index] = parseCSVAuto(activeCatalog.files[path.split('/').at(-1)]);
+      });
+    }
     catalog = adaptRawToCatalog(importedRows.flat());
     applyUsdRateToCatalog();
     rebuildAmpLookup();

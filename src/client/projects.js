@@ -387,6 +387,15 @@ export function createProjectRow(project, options = {}){
   const actionButtons = document.createElement('div');
   actionButtons.className = 'project-action-buttons';
   actionButtons.append(detailBtn, newLineBtn, generateOfferBtn, openFolderBtn, createFolderBtn, copyBtn, editBtn, deleteBtn);
+  if (archiveMode){
+    const noteBtn = document.createElement('button');
+    noteBtn.type = 'button';
+    noteBtn.className = 'btn alt';
+    noteBtn.dataset.projectOutcomeNote = project.id;
+    noteBtn.textContent = 'Prosjektnotat';
+    noteBtn.title = project.projectOutcomeNote ? 'Vis prosjektnotat' : 'Legg til prosjektnotat';
+    actionButtons.insertBefore(noteBtn, newLineBtn);
+  }
 
   const metricsStack = document.createElement('div');
   metricsStack.className = 'project-metrics-column';

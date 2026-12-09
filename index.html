@@ -1355,6 +1355,25 @@
     </div>
   </div>
 
+  <form id="projectOutcomeNoteForm" class="project-form project-outcome-note-form" hidden>
+    <p id="projectOutcomeNoteProjectName" class="muted-text"></p>
+    <label for="projectOutcomeNoteCategory">Kategori
+      <select id="projectOutcomeNoteCategory">
+        <option>Avvik</option>
+        <option>Feil</option>
+        <option>Pris</option>
+        <option>Bra</option>
+        <option selected>Generelt</option>
+      </select>
+    </label>
+    <label for="projectOutcomeNoteInput" id="projectOutcomeNoteLabel">Notat:</label>
+    <textarea id="projectOutcomeNoteInput" rows="8"></textarea>
+    <div class="actions">
+      <button id="projectOutcomeNoteSubmit" type="submit" class="btn">Lagre notat</button>
+      <button id="projectOutcomeNoteCancel" type="button" class="btn alt">Avbryt</button>
+    </div>
+  </form>
+
   <div id="projectStatusModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="projectStatusTitle">
     <div class="modal">
       <h3 id="projectStatusTitle">Endre prosjektstatus</h3>

@@ -8,6 +8,7 @@ const nodemailer = require('nodemailer');
 const AdmZip = require('adm-zip');
 const { getXmlElementRanges, removeMontasjeConditionsPage } = require('./offer-template-conditions');
 const { normalizeLeadInput, canViewLead, canEditLead } = require('./leads');
+const { createPriceCatalog, MAX_UPLOAD_BYTES } = require('./price-catalog');
 const { ClientSecretCredential } = require('@azure/identity');
 const scryptAsync = promisify(crypto.scrypt);
 
@@ -56,6 +57,7 @@ const OFFER_PRICE_SOURCE_FILES = [
   path.resolve(PRICE_DATA_DIR, 'busbar-webapp-embedded-v2.1.csv'),
   path.resolve(PRICE_DATA_DIR, 'busbar-webapp-embedded-v2.2.csv')
 ];
+const priceCatalog = createPriceCatalog({ sourceDir: PRICE_DATA_DIR, runtimeDir: RUNTIME_DATA_DIR });
 const MARKET_HTTP_TIMEOUT_MS = Number(process.env.MARKET_HTTP_TIMEOUT_MS || 7000);
 const MARKET_USER_AGENT =
   process.env.MARKET_USER_AGENT || 'BusbarPricing/1.0 (+https://busbar.no)';
@@ -1602,6 +1604,10 @@ function normalizeProjectRecord(raw) {
     projectStatus,
     projectStatusChangedAt,
     projectWonAt,
+    projectOutcomeNote: safeString(raw.projectOutcomeNote),
+    projectOutcomeNoteCategory: ['Avvik', 'Feil', 'Pris', 'Bra', 'Generelt'].includes(raw.projectOutcomeNoteCategory)
+      ? raw.projectOutcomeNoteCategory : 'Generelt',
+    projectOutcomeNoteUpdatedAt: toIsoTimestamp(raw.projectOutcomeNoteUpdatedAt, ''),
     projectWonDateOverrideApplied: raw.projectWonDateOverrideApplied === true,
     projectCreatedDateOverrideApplied: raw.projectCreatedDateOverrideApplied === true,
     createdAt: toIsoTimestamp(raw.createdAt, now),
@@ -2070,10 +2076,11 @@ function resolveFireBarrierUnitFromBom(line) {
 
 async function loadFireBarrierPriceIndex() {
   const index = {};
+  const catalogFiles = (await priceCatalog.current()).files;
   for (const filePath of OFFER_PRICE_SOURCE_FILES) {
     let raw;
     try {
-      raw = await fs.readFile(filePath, 'utf8');
+      raw = catalogFiles[path.basename(filePath)];
     } catch (err) {
       if (err && err.code === 'ENOENT') continue;
       console.warn(`[offer-template] Kunne ikke lese prisfil (${filePath}): ${err.message}`);
@@ -5187,6 +5194,51 @@ app.post('/api/leads/delete', requireUserAuth, async (req, res) => {
     return res.status(500).json({ error: 'Kunne ikke slette lead' });
   }
 });
+
+// Read access matches the existing public CSV files; importing requires admin auth.
+app.get('/api/price-catalog', async (_req, res) => {
+  try {
+    const state = await priceCatalog.current();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ active: Boolean(state.importedAt), revision: state.revision, importedAt: state.importedAt,
+      sourceFilename: state.sourceFilename, files: state.importedAt ? state.files : null });
+  } catch (error) {
+    res.status(500).json({ error: 'Kunne ikke lese priskatalogen.' });
+  }
+});
+
+app.get('/api/admin/price-catalog', requireAdminAuth, async (_req, res) => {
+  try {
+    const { files, ...metadata } = await priceCatalog.current();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(metadata);
+  } catch (error) {
+    res.status(500).json({ error: 'Kunne ikke lese priskatalogen.' });
+  }
+});
+
+app.post('/api/admin/price-catalog/preview', requireAdminAuth,
+  express.raw({ type: 'application/octet-stream', limit: MAX_UPLOAD_BYTES }), async (req, res) => {
+    try {
+      const { files, ...report } = await priceCatalog.preview(req.body, req.query.filename);
+      res.json(report);
+    } catch (error) {
+      res.status(error.statusCode || 400).json({ error: error.message || 'Kunne ikke lese prisfilen.' });
+    }
+  });
+
+app.post('/api/admin/price-catalog/import', requireAdminAuth,
+  express.raw({ type: 'application/octet-stream', limit: MAX_UPLOAD_BYTES }), async (req, res) => {
+    try {
+      const result = await priceCatalog.activate(req.body, {
+        filename: req.query.filename, revision: req.query.revision, digest: req.query.digest
+      });
+      fireBarrierPriceIndexPromise = null;
+      res.json(result);
+    } catch (error) {
+      res.status(error.statusCode || 400).json({ error: error.message || 'Importering feilet.' });
+    }
+  });
 
 app.get('/api/admin/customer-database', requireAdminAuth, async (_req, res) => {
   try {

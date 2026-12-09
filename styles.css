@@ -2500,6 +2500,40 @@ header p{margin:0 0 16px 0;color:var(--muted)}
   border-color:var(--warning);
   box-shadow:0 0 0 2px rgba(254,190,16,0.22);
 }
+.form-modal-panel:has(.project-outcome-note-form){
+  width:min(640px, 100%);
+}
+.project-outcome-note-form textarea{
+  width:100%;
+  min-height:160px;
+  resize:vertical;
+  padding:12px;
+  border:1px solid var(--input-border);
+  border-radius:8px;
+  background:var(--input);
+  color:var(--text);
+}
+.admin-price-catalog-table{
+  max-height:420px;
+  overflow:auto;
+}
+.admin-price-catalog-heading{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:12px;
+}
+.admin-price-catalog-ready{
+  color:var(--success);
+  font-size:0.85rem;
+  font-weight:600;
+}
+#adminPriceCatalogStatus.is-error{color:var(--no-success)}
+#adminPriceCatalogStatus.is-success{color:var(--success)}
+.admin-price-catalog-table td:nth-last-child(-n+3){
+  text-align:right;
+  white-space:nowrap;
+}
 .suggest-wrapper{
   position:relative;
 }

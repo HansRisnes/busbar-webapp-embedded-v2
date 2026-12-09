@@ -26,6 +26,136 @@ const adminViewState = {
 };
 
 const $ = id => document.getElementById(id);
+const priceCatalogState = { preview: null, busy: false, sort: { key: '', type: 'text', direction: 'asc' } };
+
+function setPriceCatalogStatus(message, tone = ''){
+  const status = $('adminPriceCatalogStatus');
+  if (!status) return;
+  status.textContent = message;
+  status.classList.toggle('is-error', tone === 'error');
+  status.classList.toggle('is-success', tone === 'success');
+}
+
+function updatePriceCatalogControls(){
+  const file = $('adminPriceCatalogFile');
+  if (file) file.disabled = priceCatalogState.busy;
+  if ($('adminPriceCatalogPreview')) $('adminPriceCatalogPreview').disabled = priceCatalogState.busy;
+  if ($('adminPriceCatalogImport')) $('adminPriceCatalogImport').disabled = priceCatalogState.busy || !priceCatalogState.preview?.canImport;
+  if ($('adminPriceCatalogReady')) $('adminPriceCatalogReady').hidden = priceCatalogState.busy || !priceCatalogState.preview?.canImport
+    || $('adminPriceCatalogStatus')?.classList.contains('is-error');
+}
+
+function clearPriceCatalogPreview(){
+  priceCatalogState.preview = null;
+  priceCatalogState.sort = { key: '', type: 'text', direction: 'asc' };
+  if ($('adminPriceCatalogReport')) $('adminPriceCatalogReport').hidden = true;
+  if ($('adminPriceCatalogChanges')) $('adminPriceCatalogChanges').replaceChildren();
+  updatePriceCatalogControls();
+  updateColumnSortUi();
+}
+
+async function requestPriceCatalog(action = '', query = {}, file = null, authHeader = ''){
+  const auth = readStoredAdminAuth();
+  const authorization = authHeader || auth?.authHeader;
+  if (!authorization) throw new Error('Logg inn som admin først.');
+  const params = new URLSearchParams(query);
+  const suffix = params.size ? `?${params}` : '';
+  const response = await fetch(buildApiUrl(`/api/admin/price-catalog${action}${suffix}`), {
+    method: file ? 'POST' : 'GET', cache: 'no-store',
+    headers: { Authorization: authorization, ...(file ? { 'Content-Type': 'application/octet-stream' } : {}) },
+    ...(file ? { body: file } : {})
+  });
+  const data = await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.error || `Prisimport feilet (${response.status}).`);
+  return data;
+}
+
+async function loadPriceCatalogStatus(authHeader = ''){
+  const data = await requestPriceCatalog('', {}, null, authHeader);
+  if ($('adminPriceCatalogCurrent')){
+    $('adminPriceCatalogCurrent').textContent = data.importedAt
+      ? `${data.sourceFilename} | Aktivert ${formatTimestamp(data.importedAt)}`
+      : 'Innebygget prisliste';
+  }
+}
+
+function renderPriceCatalogPreview(report){
+  $('adminPriceCatalogReport').hidden = false;
+  $('adminPriceCatalogSummary').textContent = `${report.supplierProducts} leverandørvarer | ${report.matchedRows} katalograder med pris | ${report.changes.length} prisendringer | NOK`;
+  const missingCodes = [...new Set(report.missing.map(item=>item.code))];
+  $('adminPriceCatalogMissing').textContent = missingCodes.length
+    ? `${report.blockedRows ? 'Import blokkert. Mangler gyldig pris' : 'Uprisede katalograder uten treff'}: ${missingCodes.join(', ')}` : '';
+  const fragment = document.createDocumentFragment();
+  const changes = report.changes.map(change=>({
+    ...change,
+    changePercent: change.previousPrice > 0 ? (change.nextPrice / change.previousPrice - 1) * 100 : null
+  }));
+  const sort = priceCatalogState.sort;
+  if (sort.key){
+    changes.sort((left, right)=>{
+      const comparison = compareValuesByType(left[sort.key], right[sort.key], sort.type);
+      return sort.direction === 'desc' ? -comparison : comparison;
+    });
+  }
+  for (const change of changes){
+    const row = document.createElement('tr');
+    const percent = change.previousPrice > 0
+      ? `${fmtNO.format((change.nextPrice / change.previousPrice - 1) * 100)} %` : '-';
+    for (const value of [change.code, change.description, change.system, fmtNO.format(change.previousPrice), fmtNO.format(change.nextPrice), percent]){
+      const cell = document.createElement('td');
+      cell.textContent = value;
+      row.appendChild(cell);
+    }
+    fragment.appendChild(row);
+  }
+  $('adminPriceCatalogChanges').replaceChildren(fragment);
+}
+
+async function previewPriceCatalog(evt){
+  evt?.preventDefault();
+  const file = $('adminPriceCatalogFile')?.files?.[0];
+  if (!file || priceCatalogState.busy) return;
+  clearPriceCatalogPreview();
+  priceCatalogState.busy = true;
+  updatePriceCatalogControls();
+  setPriceCatalogStatus('Leser prisfil...');
+  try {
+    const report = await requestPriceCatalog('/preview', { filename: file.name }, file);
+    priceCatalogState.preview = report;
+    renderPriceCatalogPreview(report);
+    setPriceCatalogStatus(report.canImport ? 'Prisfilen er lest og kontrollert. Klar til aktivering.'
+      : (report.blockedRows ? 'Importen har manglende priser.' : 'Ingen prisendringer funnet.'), report.canImport ? 'success' : (report.blockedRows ? 'error' : ''));
+  } catch (error){
+    setPriceCatalogStatus(error.message, 'error');
+  } finally {
+    priceCatalogState.busy = false;
+    updatePriceCatalogControls();
+  }
+}
+
+async function importPriceCatalog(){
+  const file = $('adminPriceCatalogFile')?.files?.[0];
+  const report = priceCatalogState.preview;
+  if (!file || !report?.canImport || priceCatalogState.busy) return;
+  if (!window.confirm(`Aktiver ${report.changes.length} prisendringer fra ${file.name}? Eksisterende prosjektlinjer endres ikke.`)) return;
+  priceCatalogState.busy = true;
+  updatePriceCatalogControls();
+  setPriceCatalogStatus('Aktiverer priser...');
+  try {
+    const result = await requestPriceCatalog('/import', {
+      filename: file.name, revision: report.baseRevision, digest: report.digest
+    }, file);
+    clearPriceCatalogPreview();
+    $('adminPriceCatalogFile').value = '';
+    setPriceCatalogStatus(`${result.changedRows} prisendringer aktivert. Sikkerhetskopi opprettet.`, 'success');
+    await loadPriceCatalogStatus();
+  } catch (error){
+    setPriceCatalogStatus(error.message, 'error');
+  } finally {
+    priceCatalogState.busy = false;
+    updatePriceCatalogControls();
+  }
+}
 
 function readDashboardSidebarCollapsed(){
   try{
@@ -230,6 +360,16 @@ function getSortedCustomerContactRows(){
 }
 
 function setColumnSort(table, key, type){
+  if (table === 'priceCatalog'){
+    const current = priceCatalogState.sort;
+    priceCatalogState.sort = {
+      key, type: type || 'text',
+      direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc'
+    };
+    if (priceCatalogState.preview) renderPriceCatalogPreview(priceCatalogState.preview);
+    updateColumnSortUi();
+    return;
+  }
   const normalizedTable = table === 'users'
     ? 'users'
     : table === 'lines'
@@ -285,7 +425,9 @@ function updateColumnSortUi(){
           ? 'customerContacts'
           : 'projects';
     const key = button.dataset.key || '';
-    const state = table === 'users'
+    const state = button.dataset.table === 'priceCatalog'
+      ? priceCatalogState.sort
+      : table === 'users'
       ? adminViewState.userColumnSort
       : table === 'lines'
       ? adminViewState.lineColumnSort
@@ -1115,10 +1257,15 @@ async function loadOverview(authHeader){
     }
     const dataCard = $('adminDataCard');
     if (dataCard) dataCard.hidden = false;
+    if ($('adminPriceCatalogCard')) $('adminPriceCatalogCard').hidden = false;
+    void loadPriceCatalogStatus(authHeader).catch(error=>{
+      setPriceCatalogStatus(error.message, 'error');
+    });
     setAuthError('');
   }catch(err){
     const dataCard = $('adminDataCard');
     if (dataCard) dataCard.hidden = true;
+    if ($('adminPriceCatalogCard')) $('adminPriceCatalogCard').hidden = true;
     throw err;
   }finally{
     if (refreshBtn) refreshBtn.disabled = false;
@@ -1212,6 +1359,9 @@ function handleAdminLogout(){
   clearStoredAdminAuth();
   updateSidebarAdminAuth();
   clearUserForm();
+  if ($('adminPriceCatalogCard')) $('adminPriceCatalogCard').hidden = true;
+  clearPriceCatalogPreview();
+  if ($('adminPriceCatalogFile')) $('adminPriceCatalogFile').value = '';
   const dataCard = $('adminDataCard');
   if (dataCard) dataCard.hidden = true;
   const customerCard = $('adminCustomerCard');
@@ -1292,6 +1442,12 @@ async function handleCustomerDelete(deleteContactOnly){
 }
 
 function bindUi(){
+  $('adminPriceCatalogForm')?.addEventListener('submit', previewPriceCatalog);
+  $('adminPriceCatalogImport')?.addEventListener('click', importPriceCatalog);
+  $('adminPriceCatalogFile')?.addEventListener('change', ()=>{
+    clearPriceCatalogPreview();
+    setPriceCatalogStatus('');
+  });
   const sidebarLoginBtn = $('loginBtn');
   if (sidebarLoginBtn){
     sidebarLoginBtn.addEventListener('click', ()=>{
@@ -1377,7 +1533,7 @@ function bindUi(){
             ? 'customerContacts'
             : 'projects';
       const type = String(button.dataset.type || 'text').trim().toLowerCase();
-      setColumnSort(table, key, type);
+      setColumnSort(button.dataset.table === 'priceCatalog' ? 'priceCatalog' : table, key, type);
       return;
     }
     const editUserButton = evt.target?.closest?.('[data-user-edit]');

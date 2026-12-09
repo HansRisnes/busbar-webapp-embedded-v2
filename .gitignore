@@ -6,3 +6,6 @@ coverage/
 *.log
 data/user-auth.json
 data/customer-database.json
+data/price-catalog.json
+data/price-catalog.json.*.tmp
+data/price-catalog-history/

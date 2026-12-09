@@ -82,7 +82,24 @@ test('project requires a completed Fakturert task before becoming finished', asy
   });
   assert.equal((await sync(project)).status, 409, log);
   project.projectFlowMilestones[1].completed = true;
-  assert.equal((await sync(project)).status, 200, log);
+  project.projectOutcomeNote = 'Feil leveransedato. Bedre kontroll neste gang.\nKunden var fornoyd.';
+  project.projectOutcomeNoteCategory = 'Feil';
+  project.projectOutcomeNoteUpdatedAt = new Date().toISOString();
+  const finished = await sync(project);
+  assert.equal(finished.status, 200, log);
+  assert.equal(finished.data.projects[0].projectOutcomeNote, project.projectOutcomeNote);
+  assert.equal(finished.data.projects[0].projectOutcomeNoteCategory, 'Feil');
+  const reload = await fetch(`${base}/api/user-projects?email=${encodeURIComponent(email)}`, {
+    headers: { Authorization: `Bearer ${token}` }
+  });
+  assert.equal(reload.status, 200);
+  const reloaded = await reload.json();
+  assert.equal(reloaded.projects[0].projectOutcomeNote, project.projectOutcomeNote);
+  assert.equal(reloaded.projects[0].projectOutcomeNoteCategory, 'Feil');
+  assert.equal(reloaded.projects[0].projectOutcomeNoteUpdatedAt, project.projectOutcomeNoteUpdatedAt);
+  const archive = JSON.parse(await readFile(join(dataDir, 'project-archive.json'), 'utf8'));
+  assert.equal(archive.users[email].projects[0].projectOutcomeNote, project.projectOutcomeNote);
+  assert.equal(archive.users[email].projects[0].projectOutcomeNoteCategory, 'Feil');
 
   project.projectFlowMilestones = [];
   assert.equal((await sync(project)).status, 200, 'Already finished projects must remain syncable');
@@ -98,6 +115,7 @@ test('project status dialog unlocks Ferdig only after Fakturert is checked', asy
     }]
   });
   let projects = [project('without-invoice', null), project('invoiced', true)];
+  let viewerMode = false;
   const server = createHttpServer(async (request, response)=>{
     const pathname = new URL(request.url, 'http://localhost').pathname;
     if (pathname.startsWith('/api/')){
@@ -105,10 +123,12 @@ test('project status dialog unlocks Ferdig only after Fakturert is checked', asy
       if (pathname === '/api/user-projects/sync' && request.method === 'POST'){
         let body = '';
         for await (const chunk of request) body += chunk;
-        projects = JSON.parse(body).projects;
+        const incoming = JSON.parse(body).projects;
+        projects = Array.from(new Map([...projects, ...incoming].map(item=>[item.id, item])).values());
       }
       response.end(JSON.stringify(pathname.startsWith('/api/user-projects')
-        ? { projects, ownerEmails: [email], updatedAt: new Date().toISOString() }
+        ? { projects, ownerEmails: [email], updatedAt: new Date().toISOString(),
+          appRole: viewerMode ? 'insight' : 'standard', canViewAllProjects: viewerMode }
         : { customers: [] }));
       return;
     }
@@ -136,6 +156,7 @@ test('project status dialog unlocks Ferdig only after Fakturert is checked', asy
   t.after(()=>browser.close());
   const page = await browser.newPage();
   await page.addInitScript(userEmail=>{
+    if (sessionStorage.getItem('busbar.auth.session.v1')) return;
     sessionStorage.setItem('busbar.auth.session.v1', JSON.stringify({
       loggedIn: true, username: userEmail, token: 'test-token'
     }));
@@ -148,5 +169,73 @@ test('project status dialog unlocks Ferdig only after Fakturert is checked', asy
   await page.locator('[data-project-status-edit="invoiced"]').click();
   assert.equal(await page.locator('[data-project-status-option="finished"]').isEnabled(), true);
   await page.locator('[data-project-status-option="finished"]').click();
+  await page.locator('#projectOutcomeNoteFormModal').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#projectOutcomeNoteLabel').textContent(), 'Notat:');
+  assert.equal(await page.locator('#projectOutcomeNoteCategory').inputValue(), 'Generelt');
+  assert.deepEqual(await page.locator('#projectOutcomeNoteCategory option').allTextContents(), ['Avvik', 'Feil', 'Pris', 'Bra', 'Generelt']);
+  await page.locator('#projectOutcomeNoteCategory').selectOption('Feil');
+  assert.equal(projects.find(item=>item.id === 'invoiced').projectStatus, 'unresolved');
+  await page.locator('#projectOutcomeNoteInput').fill('Feil i tegning ble rettet for levering.');
+  await page.locator('#projectOutcomeNoteSubmit').click();
+  await page.waitForFunction(()=>document.querySelector('#projectOutcomeNoteFormModal')?.hidden);
   assert.equal(projects.find(item=>item.id === 'invoiced').projectStatus, 'finished');
+  assert.equal(projects.find(item=>item.id === 'invoiced').projectOutcomeNote, 'Feil i tegning ble rettet for levering.');
+  assert.equal(projects.find(item=>item.id === 'invoiced').projectOutcomeNoteCategory, 'Feil');
+
+  await page.locator('[data-project-status-edit="without-invoice"]').click();
+  await page.locator('[data-project-status-option="lost"]').click();
+  await page.locator('#projectOutcomeNoteInput').fill('Dette skal ikke lagres');
+  await page.locator('#projectOutcomeNoteCategory').selectOption('Avvik');
+  await page.keyboard.press('Escape');
+  assert.equal(projects.find(item=>item.id === 'without-invoice').projectStatus, 'unresolved');
+  await page.locator('[data-project-status-edit="without-invoice"]').click();
+  await page.locator('[data-project-status-option="lost"]').click();
+  assert.equal(await page.locator('#projectOutcomeNoteInput').inputValue(), '');
+  assert.equal(await page.locator('#projectOutcomeNoteLabel').textContent(), 'Notat:');
+  assert.equal(await page.locator('#projectOutcomeNoteCategory').inputValue(), 'Generelt');
+  await page.locator('#projectOutcomeNoteCategory').selectOption('Pris');
+  await page.locator('#projectOutcomeNoteInput').fill('Kunden valgte en annen leverandor.');
+  await page.locator('#projectOutcomeNoteSubmit').click();
+  const lostChangedAt = projects.find(item=>item.id === 'without-invoice').projectStatusChangedAt;
+  await page.locator('#projectArchiveToggleBtn').click();
+  await page.locator('[data-project-outcome-note="without-invoice"]').click();
+  assert.equal(await page.locator('#projectOutcomeNoteInput').inputValue(), 'Kunden valgte en annen leverandor.');
+  assert.equal(await page.locator('#projectOutcomeNoteCategory').inputValue(), 'Pris');
+  await page.locator('#projectOutcomeNoteInput').fill('Tapt pa pris. Folg opp ved neste prosjekt.');
+  await page.locator('#projectOutcomeNoteSubmit').click();
+  const lost = projects.find(item=>item.id === 'without-invoice');
+  assert.equal(lost.projectStatus, 'lost');
+  assert.equal(lost.projectStatusChangedAt, lostChangedAt);
+  assert.equal(lost.projectOutcomeNote, 'Tapt pa pris. Folg opp ved neste prosjekt.');
+  assert.equal(lost.projectOutcomeNoteCategory, 'Pris');
+  await page.locator('[data-project-status-edit="without-invoice"]').click();
+  await page.locator('[data-project-status-option="lost"]').click();
+  await page.locator('#projectOutcomeNoteSubmit').click();
+  assert.equal(projects.find(item=>item.id === 'without-invoice').projectStatusChangedAt, lostChangedAt);
+  assert.equal(await page.locator('[data-project-card-edit="without-invoice"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-project-delete="without-invoice"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-project-detail="without-invoice"]').isEnabled(), true);
+  await page.reload();
+  await page.locator('#projectArchiveToggleBtn').click();
+  await page.locator('[data-project-outcome-note="without-invoice"]').click();
+  assert.equal(await page.locator('#projectOutcomeNoteInput').inputValue(), 'Tapt pa pris. Folg opp ved neste prosjekt.');
+  assert.equal(await page.locator('#projectOutcomeNoteCategory').inputValue(), 'Pris');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const panel = await page.locator('#projectOutcomeNoteFormModal .form-modal-panel').boundingBox();
+  assert.ok(panel.x >= 0 && panel.x + panel.width <= 390);
+  assert.ok(panel.y >= 0 && panel.y + panel.height <= 844);
+  await page.locator('#projectOutcomeNoteCancel').click();
+  viewerMode = true;
+  await page.evaluate(()=>sessionStorage.setItem('busbar.auth.session.v1', JSON.stringify({
+    loggedIn: true, username: 'viewer@busbar.no', token: 'test-token',
+    appRole: 'insight', canViewAllProjects: true, canEditAllProjects: false
+  })));
+  await page.reload();
+  await page.locator('#projectArchiveToggleBtn').click();
+  await page.locator('[data-project-outcome-note="without-invoice"]').click();
+  assert.equal(await page.locator('#projectOutcomeNoteInput').evaluate(el=>el.readOnly), true);
+  assert.equal(await page.locator('#projectOutcomeNoteSubmit').isVisible(), false);
+  assert.equal(await page.locator('#projectOutcomeNoteCategory').isDisabled(), true);
+  assert.equal(await page.locator('#projectOutcomeNoteCategory').inputValue(), 'Pris');
+  assert.equal(await page.locator('#projectOutcomeNoteInput').inputValue(), 'Tapt pa pris. Folg opp ved neste prosjekt.');
 });
