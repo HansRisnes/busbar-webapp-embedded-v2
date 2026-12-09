@@ -59,6 +59,79 @@ test('supplier conversion uses exact codes and NOK columns, changing only price 
   assert.throws(()=>parseSupplierWorkbook(Buffer.from('invalid')), /gyldig Excel/);
 });
 
+test('supplier XML reads shared and inline rich text across UTF-8 chunks and ignores cached formula prices', ()=>{
+  const zip = new AdmZip(workbook([]));
+  zip.addFile('xl/sharedStrings.xml', Buffer.from('<sst><si><t>Reference</t></si><si><t>RCP IP68</t></si><si><t>XCM/XCP</t></si><si><r><t>ZU-</t></r><r><t>BL\u00c5 &amp; GR\u00d8NN</t></r><rPh><t>ignored</t></rPh></si></sst>'));
+  const start = '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData>'
+    + '<x:row r="1"><x:c r="C1" t="s"><x:v>0</x:v></x:c><x:c r="E1" t="s"><x:v>1</x:v></x:c><x:c r="F1" t="s"><x:v>2</x:v></x:c></x:row>'
+    + '<x:row r="2"><x:c r="C2" t="s"><x:v>3</x:v></x:c><x:c r="E2"><x:f>SUM(A1:A2)</x:f><x:v>999</x:v></x:c><x:c r="F2"><x:v>12.34567</x:v></x:c></x:row>'
+    + '<x:row r="3"><x:c r="C3" t="inlineStr"><x:is><x:r><x:t>';
+  const padding = ' '.repeat(64 * 1024 - 1 - Buffer.byteLength(start));
+  zip.updateFile('xl/worksheets/sheet7.xml', Buffer.from(start + padding
+    + '\u00d8VRE</x:t></x:r><x:r><x:t>-\u00c5</x:t></x:r></x:is></x:c><x:c r="E3"><x:v>20</x:v></x:c><x:c r="F3"><x:v>30</x:v></x:c></x:row></x:sheetData></x:worksheet>'));
+  const result = parseSupplierWorkbook(zip.toBuffer());
+  assert.equal(result.prices.size, 2);
+  assert.deepEqual(result.prices.get('BL\u00c5 & GR\u00d8NN'), {rcp:null,xcp:12.3457});
+  assert.deepEqual(result.prices.get('\u00d8VRE-\u00c5'), {rcp:20,xcp:30});
+});
+
+test('supplier XML rejects DTDs, undefined entities, malformed tails and external worksheets', ()=>{
+  const file = workbook([{code:'A',rcp:1,xcp:2}]);
+  const worksheet = 'xl/worksheets/sheet7.xml';
+  for (const corrupt of [
+    xml => '<!DOCTYPE worksheet [<!ENTITY injected "999">]>' + xml,
+    xml => xml.replace('ZU-A', '&undefined;'),
+    xml => xml.replace('</sheetData>', '</broken>'),
+    xml => xml + '<unfinished'
+  ]){
+    const zip = new AdmZip(file);
+    zip.updateFile(worksheet, Buffer.from(corrupt(zip.readAsText(worksheet))));
+    assert.throws(()=>parseSupplierWorkbook(zip.toBuffer()), /ugyldig XML/);
+  }
+  const external = new AdmZip(file);
+  external.updateFile('xl/_rels/workbook.xml.rels', Buffer.from('<Relationships><Relationship Id="prices" TargetMode="External" Target="https://example.com/prices.xml"/><Relationship Id="offer" Target="worksheets/sheet3.xml"/></Relationships>'));
+  assert.throws(()=>parseSupplierWorkbook(external.toBuffer()), /mangler arket Listino/);
+});
+
+test('large supplier workbook previews and activates repeatedly with a 64 MB JS heap', {timeout:30000}, async t=>{
+  const directory = await mkdtemp(join(tmpdir(), 'busbar-price-memory-'));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const filename = join(directory, 'prices.xlsx');
+  await writeFile(filename, workbook(Array.from({length:67000}, (_, index)=>({code:`ITEM-${index}`,rcp:index+1,xcp:index+2}))));
+  for (const name of SOURCE_NAMES){
+    await writeFile(join(directory, name), 'code,qty,price,desc_text\nITEM-0,5,20,Item\n');
+  }
+  const script = `
+    const fs = require('fs');
+    const { createPriceCatalog, SOURCE_NAMES } = require(process.argv[1]);
+    (async()=>{
+      const file = fs.readFileSync(process.argv[2]);
+      const catalog = createPriceCatalog({sourceDir:process.argv[3],runtimeDir:process.argv[3]});
+      const preview = await catalog.preview(file, 'prices.xlsx');
+      await catalog.activate(file, {filename:'prices.xlsx',revision:preview.baseRevision,digest:preview.digest});
+      const next = await catalog.preview(file, 'prices.xlsx');
+      const current = await catalog.current();
+      console.log(JSON.stringify({products:preview.supplierProducts,changed:preview.changes.length,
+        repeatedChanges:next.changes.length,canImport:next.canImport,
+        rcp:current.files[SOURCE_NAMES[2]],xcp:current.files[SOURCE_NAMES[0]]}));
+    })().catch(error=>{console.error(error);process.exitCode=1;});
+  `;
+  const child = spawn(process.execPath, ['--max-old-space-size=64','-e',script,join(root,'server','price-catalog.js'),filename,directory], {stdio:['ignore','pipe','pipe']});
+  t.after(()=>child.kill());
+  let output = '', errors = '';
+  child.stdout.on('data', data=>{output+=data;});
+  child.stderr.on('data', data=>{errors+=data;});
+  const code = await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
+  assert.equal(code, 0, errors);
+  const result = JSON.parse(output);
+  assert.equal(result.products, 67000);
+  assert.equal(result.changed, 3);
+  assert.equal(result.repeatedChanges, 0);
+  assert.equal(result.canImport, false);
+  assert.match(result.rcp, /ITEM-0,5,1,Item/);
+  assert.match(result.xcp, /ITEM-0,5,2,Item/);
+});
+
 test('price catalog activation is atomic, revision-checked, backed up and persistent', async t=>{
   const directory = await mkdtemp(join(tmpdir(), 'busbar-price-store-'));
   t.after(()=>rm(directory, {recursive:true,force:true}));

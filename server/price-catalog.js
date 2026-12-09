@@ -1,8 +1,9 @@
 const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const { StringDecoder } = require('string_decoder');
 const AdmZip = require('adm-zip');
-const { XMLParser, XMLValidator } = require('fast-xml-parser');
+const sax = require('sax');
 
 const SOURCE_NAMES = [
   'busbar-webapp-embedded-v2.csv',
@@ -10,8 +11,8 @@ const SOURCE_NAMES = [
   'busbar-webapp-embedded-v2.2.csv'
 ];
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-const array = value => value === undefined ? [] : Array.isArray(value) ? value : [value];
 const codeKey = value => String(value || '').trim().toUpperCase().replace(/^ZU-/, '');
+const localName = name => name.slice(name.lastIndexOf(':') + 1);
 
 function fail(message, statusCode = 400){
   const error = new Error(message);
@@ -60,59 +61,101 @@ function parseSupplierWorkbook(buffer){
   if (entries.some(entry => /vbaProject\.bin$/i.test(entry.entryName))){
     fail('Makroer er ikke tillatt i prisfilen.');
   }
-  const parser = new XMLParser({
-    ignoreAttributes: false, attributeNamePrefix: '@', parseTagValue: false,
-    processEntities: false
-  });
-  const xml = name => {
+  const readXml = (name, { open, close, text } = {}) => {
     const entry = zip.getEntry(name);
     if (!entry || entry.header.size > 64 * 1024 * 1024) fail(`Mangler eller ugyldig Excel-del: ${name}`);
-    const data = zip.readAsText(entry);
-    if (/<!DOCTYPE|<!ENTITY/i.test(data) || XMLValidator.validate(data) !== true){
-      fail('Excel-filen inneholder ugyldig XML.');
+    const parser = sax.parser(true, { strictEntities: true, position: false });
+    let depth = 0;
+    parser.onerror = () => fail('Excel-filen inneholder ugyldig XML.');
+    parser.ondoctype = () => fail('Excel-filen inneholder ugyldig XML.');
+    parser.onopentag = tag => {
+      if (++depth > 64) fail('Excel-filen inneholder for mange nestede XML-elementer.');
+      open?.(localName(tag.name), tag.attributes);
+    };
+    parser.onclosetag = name => { close?.(localName(name)); depth--; };
+    parser.ontext = parser.oncdata = value => text?.(value);
+    // Keep decompressed XML outside the JS heap; never build a whole worksheet tree.
+    const data = entry.getData();
+    const decoder = new StringDecoder('utf8');
+    for (let offset = 0; offset < data.length; offset += 64 * 1024){
+      parser.write(decoder.write(data.subarray(offset, offset + 64 * 1024)));
     }
-    return parser.parse(data);
+    parser.write(decoder.end()).close();
   };
-  const plainText = value => typeof value === 'string' ? value
-    : value?.t !== undefined ? plainText(value.t)
-    : value?.['#text'] !== undefined ? plainText(value['#text'])
-    : value?.r !== undefined ? array(value.r).map(plainText).join('') : '';
-  const shared = zip.getEntry('xl/sharedStrings.xml')
-    ? array(xml('xl/sharedStrings.xml').sst?.si).map(plainText) : [];
-  const sheets = array(xml('xl/workbook.xml').workbook?.sheets?.sheet);
-  const relationships = array(xml('xl/_rels/workbook.xml.rels').Relationships?.Relationship);
-  const readSheet = name => {
-    const sheet = sheets.find(sheet => sheet['@name']?.toLowerCase() === name.toLowerCase());
-    const relation = relationships.find(item => item['@Id'] === sheet?.['@r:id']);
-    if (!relation || relation['@TargetMode'] === 'External') fail(`Excel-filen mangler arket ${name}.`);
-    const target = String(relation['@Target'] || '');
+  const appendText = (current, value) => {
+    if (current.length + value.length > 64 * 1024) fail('Excel-filen inneholder for lang celletekst.');
+    return current + value;
+  };
+  const shared = [];
+  if (zip.getEntry('xl/sharedStrings.xml')){
+    let value = null, readingText = false, phonetic = false;
+    readXml('xl/sharedStrings.xml', {
+      open(name){
+        if (name === 'si') value = '';
+        if (name === 'rPh') phonetic = true;
+        if (name === 't' && !phonetic) readingText = true;
+      },
+      text(text){ if (value !== null && readingText) value = appendText(value, text); },
+      close(name){
+        if (name === 't') readingText = false;
+        if (name === 'rPh') phonetic = false;
+        if (name === 'si'){ shared.push(value); value = null; }
+      }
+    });
+  }
+  const sheets = [], relationships = [];
+  readXml('xl/workbook.xml', { open(name, attributes){ if (name === 'sheet') sheets.push(attributes); } });
+  readXml('xl/_rels/workbook.xml.rels', { open(name, attributes){ if (name === 'Relationship') relationships.push(attributes); } });
+  const readSheet = (name, onRow) => {
+    const sheet = sheets.find(sheet => sheet.name?.toLowerCase() === name.toLowerCase());
+    const relation = relationships.find(item => item.Id === sheet?.['r:id']);
+    if (!relation || relation.TargetMode === 'External') fail(`Excel-filen mangler arket ${name}.`);
+    const target = String(relation.Target || '');
     const filename = path.posix.normalize(target.startsWith('/') ? target.slice(1) : `xl/${target}`);
     if (!filename.startsWith('xl/worksheets/')) fail('Ugyldig referanse til prisarket.');
-    return array(xml(filename).worksheet?.sheetData?.row).map(row => {
-      const cells = {};
-      for (const cell of array(row.c)){
-        const column = String(cell['@r'] || '').replace(/\d+$/, '');
-        const value = cell['@t'] === 's' ? shared[Number(cell.v)]
-          : cell['@t'] === 'inlineStr' ? plainText(cell.is) : plainText(cell.v);
-        cells[column] = { value: String(value ?? '').trim(), formula: cell.f !== undefined };
+    let row = null, cell = null, column = '', type = '', readingText = false, phonetic = false;
+    readXml(filename, {
+      open(name, attributes){
+        if (name === 'row') row = {};
+        if (name === 'c' && row){
+          cell = { value: '', formula: false };
+          column = String(attributes.r || '').replace(/\d+$/, '');
+          type = attributes.t;
+        }
+        if (!cell) return;
+        if (name === 'f') cell.formula = true;
+        if (name === 'rPh') phonetic = true;
+        if (name === 'v' || (name === 't' && type === 'inlineStr' && !phonetic)) readingText = true;
+      },
+      text(value){ if (cell && readingText) cell.value = appendText(cell.value, value); },
+      close(name){
+        if (name === 'v' || name === 't') readingText = false;
+        if (name === 'rPh') phonetic = false;
+        if (name === 'c' && cell){
+          if (type === 's') cell.value = cell.value.trim() ? shared[Number(cell.value)] ?? '' : '';
+          cell.value = cell.value.trim();
+          row[column] = cell;
+          cell = null;
+        }
+        if (name === 'row' && row){ onRow(row); row = null; }
       }
-      return cells;
     });
   };
-  const rows = readSheet('Listino');
-  const header = rows[0] || {};
-  const findColumn = label => Object.keys(header).find(key => header[key].value === label);
-  const reference = findColumn('Reference');
-  const rcp = findColumn('RCP IP68');
-  const xcp = findColumn('XCM/XCP');
-  if (!reference || !rcp || !xcp) fail('Listino mangler Reference, RCP IP68 eller XCM/XCP.');
-  const offer = readSheet('OFFER');
-  for (const label of ['RCP IP68', 'XCM/XCP']){
-    const index = offer.findIndex(row => Object.values(row).some(cell => cell.value === label));
-    const column = Object.keys(offer[index] || {}).find(key => offer[index][key].value === label);
-    if (!column || offer[index + 1]?.[column]?.value !== 'NOK'){
-      fail(`Kan ikke bekrefte NOK som valuta for ${label}.`);
+  const currencyLabels = ['RCP IP68', 'XCM/XCP'];
+  const confirmedCurrencies = new Set();
+  let previousOfferRow = {};
+  readSheet('OFFER', row => {
+    for (const label of currencyLabels){
+      if (confirmedCurrencies.has(label)) continue;
+      const column = Object.keys(previousOfferRow).find(key => previousOfferRow[key].value === label);
+      if (!column) continue;
+      if (row[column]?.value !== 'NOK') fail(`Kan ikke bekrefte NOK som valuta for ${label}.`);
+      confirmedCurrencies.add(label);
     }
+    previousOfferRow = row;
+  });
+  for (const label of currencyLabels){
+    if (!confirmedCurrencies.has(label)) fail(`Kan ikke bekrefte NOK som valuta for ${label}.`);
   }
   const price = cell => {
     if (!cell || cell.formula || !cell.value) return null;
@@ -121,9 +164,18 @@ function parseSupplierWorkbook(buffer){
   };
   const prices = new Map();
   let duplicateRows = 0;
-  for (const row of rows.slice(1)){
+  let reference, rcp, xcp;
+  readSheet('Listino', row => {
+    if (!reference){
+      const findColumn = label => Object.keys(row).find(key => row[key].value === label);
+      reference = findColumn('Reference');
+      rcp = findColumn('RCP IP68');
+      xcp = findColumn('XCM/XCP');
+      if (!reference || !rcp || !xcp) fail('Listino mangler Reference, RCP IP68 eller XCM/XCP.');
+      return;
+    }
     const code = codeKey(row[reference]?.value);
-    if (!code) continue;
+    if (!code) return;
     const values = { rcp: price(row[rcp]), xcp: price(row[xcp]) };
     const existing = prices.get(code);
     if (existing){
@@ -132,7 +184,7 @@ function parseSupplierWorkbook(buffer){
       }
       duplicateRows++;
     } else prices.set(code, values);
-  }
+  });
   if (!prices.size) fail('Ingen varenummer funnet i Listino.');
   return { prices, duplicateRows };
 }

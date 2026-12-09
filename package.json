@@ -41,7 +41,8 @@
     "express": "^5.1.0",
     "fast-xml-parser": "^4.5.3",
     "nodemailer": "^7.0.10",
-    "playwright": "^1.58.2"
+    "playwright": "^1.58.2",
+    "sax": "^1.6.1"
   },
   "devDependencies": {
     "@types/node": "^24.4.0",
